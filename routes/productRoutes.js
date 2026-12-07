@@ -5,6 +5,7 @@ const { Product, Combo } = require('../models/Product');
 const Notification = require('../models/Notification');
 const { sendBulkWhatsApp } = require('../utils/sendWhatsApp');
 const { protect, admin, checkPermission } = require('../middleware/authMiddleware');
+const { cacheMiddleware, clearProductCache } = require('../utils/productCache');
 
 // ========================================
 // ULTRA-FAST PRODUCT ROUTES
@@ -12,65 +13,10 @@ const { protect, admin, checkPermission } = require('../middleware/authMiddlewar
 // Optimizations for faster create/update:
 // 1. Minimal field selection on responses
 // 2. No unnecessary population
-// 3. Async cache clearing (non-blocking)
+// 3. Shared cache clearing on updates / limited-offer closure
 // 4. Skip validation on trusted updates
 // 5. Immediate response with background tasks
 // ========================================
-
-// ========================================
-// ENHANCED CACHE MIDDLEWARE
-// ========================================
-const cache = new Map();
-
-const cacheMiddleware = (duration = 600000) => { // 10 minutes default
-    return (req, res, next) => {
-        if (req.method !== 'GET') return next();
-
-        const key = req.originalUrl;
-        const cached = cache.get(key);
-
-        // Bypass cache if _t (timestamp) is present
-        if (req.query._t) {
-            console.log(`[CACHE BYPASS] ${key}`);
-        } else if (cached && Date.now() - cached.timestamp < duration) {
-            console.log(`[CACHE HIT] ${key}`);
-            
-            // Add Cache-Control header for Edge Caching (Vercel)
-            res.setHeader('Cache-Control', `public, max-age=${Math.floor(duration / 1000)}`);
-            return res.json(cached.data);
-        }
-
-        console.log(`[CACHE MISS] ${key}`);
-        const originalJson = res.json.bind(res);
-        res.json = (data) => {
-            cache.set(key, { data, timestamp: Date.now() });
-
-            if (cache.size > 100) {
-                const firstKey = cache.keys().next().value;
-                cache.delete(firstKey);
-            }
-
-            // Set Browser Cache
-            res.setHeader('Cache-Control', `public, max-age=${Math.floor(duration / 1000)}`);
-            return originalJson(data);
-        };
-        next();
-    };
-};
-
-const clearProductCache = () => {
-    // OPTIMIZATION: Clear cache asynchronously (non-blocking)
-    setImmediate(() => {
-        let cleared = 0;
-        for (const key of cache.keys()) {
-            if (key.includes('/api/products')) {
-                cache.delete(key);
-                cleared++;
-            }
-        }
-        console.log(`[CACHE] Cleared ${cleared} product cache entries`);
-    });
-};
 
 // ========================================
 // GET ALL PRODUCTS - HIGHLY OPTIMIZED
@@ -100,14 +46,21 @@ router.get('/', cacheMiddleware(600000), async (req, res) => {
         if (sort === 'popular') sortOption = { rating: -1, numReviews: -1 };
         if (search) sortOption = { score: { $meta: 'textScore' } };
 
-        const products = await Product.find(query)
-            .select('name slug price offerPrice originalPrice image images category featured rating numReviews stock isOffer weight description ingredients howToUse storage nutrition compliance highlights sub_category short_description isActive variants isNewArrival')
-            .sort(sortOption)
-            .skip(skip)
-            .limit(limit)
-            .lean()
-            .maxTimeMS(30000)
-            .exec();
+        const [products, hasLimitedOffer] = await Promise.all([
+            Product.find(query)
+                .select('name slug price offerPrice originalPrice image images category featured rating numReviews stock isOffer weight description ingredients howToUse storage nutrition compliance highlights sub_category short_description isActive variants isNewArrival')
+                .sort(sortOption)
+                .skip(skip)
+                .limit(limit)
+                .lean()
+                .maxTimeMS(30000)
+                .exec(),
+            Product.exists({ isActive: true, 'limitedOffer.isActive': true })
+        ]);
+
+        if (hasLimitedOffer) {
+            res.locals.noBrowserCache = true;
+        }
 
         // OPTIMIZATION: Skip expensive countDocuments
         // Infer total for pagination to be consistently fast
@@ -178,6 +131,11 @@ router.get('/:id', cacheMiddleware(600000), async (req, res) => {
         if (!product) {
             return res.status(404).json({ message: 'Product not found' });
         }
+
+        if (product.limitedOffer?.isActive) {
+            res.locals.noBrowserCache = true;
+        }
+        delete product.limitedOffer;
 
         res.json(product);
     } catch (error) {

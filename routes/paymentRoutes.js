@@ -3,6 +3,7 @@ const router = express.Router();
 const Razorpay = require('razorpay');
 const crypto = require('crypto');
 const { protect } = require('../middleware/authMiddleware');
+const { validateCartAndPricing } = require('../utils/limitedOfferService');
 
 // Initialize Razorpay
 // NOTE: Make sure RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET are in .env
@@ -16,14 +17,20 @@ const razorpay = new Razorpay({
 // ========================================
 router.post('/create-order', protect, async (req, res) => {
     try {
-        const { amount, currency = 'INR' } = req.body;
+        const { amount, currency = 'INR', items } = req.body;
 
-        if (!amount) {
-            return res.status(400).json({ message: 'Amount is required' });
+        let authoritativeAmount = amount;
+        if (Array.isArray(items) && items.length > 0) {
+            const validation = await validateCartAndPricing(items);
+            authoritativeAmount = validation.finalTotal;
+        }
+
+        if (!authoritativeAmount || authoritativeAmount <= 0) {
+            return res.status(400).json({ message: 'Valid amount is required' });
         }
 
         const options = {
-            amount: Math.round(amount * 100), // amount in smallest currency unit (paise)
+            amount: Math.round(authoritativeAmount * 100), // amount in smallest currency unit (paise)
             currency,
             receipt: `receipt_${Date.now()}`
         };
@@ -33,7 +40,10 @@ router.post('/create-order', protect, async (req, res) => {
         res.json(order);
     } catch (error) {
         console.error('[ERROR] Razorpay Create Order:', error);
-        res.status(500).json({ message: error.message });
+        res.status(error.statusCode || 500).json({
+            message: error.message,
+            ...(error.code ? { code: error.code } : {})
+        });
     }
 });
 

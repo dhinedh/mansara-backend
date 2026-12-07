@@ -9,6 +9,7 @@ const { protect, admin, checkPermission } = require('../middleware/authMiddlewar
 const notificationService = require('../utils/notificationService');
 const crypto = require('crypto'); // REQUIRED FOR SIGNATURE VERIFICATION
 const shiprocketService = require('../services/shiprocket');
+const { consumeInventoryAndLimitedOffers, rollbackConsumedItems } = require('../utils/limitedOfferService');
 
 // ========================================
 // PERFORMANCE OPTIMIZATIONS ADDED:
@@ -90,94 +91,8 @@ router.post('/', protect, async (req, res) => {
         ];
 
         // ========================================
-        // 1. SECURITY: RECALCULATE TOTAL FROM DB
-        // ========================================
-        let dbTotal = 0;
-
-        // ========================================
-        // 2. STOCK MANAGEMENT: DEDUCT ON ORDER
-        // ========================================
-        for (const item of items) {
-            const Model = item.type === 'combo' ? Combo : Product;
-            const product = await Model.findById(item.product || item.id);
-
-            if (!product) {
-                throw new Error(`Product ${item.name} not found`); // Will be caught by catch block
-            }
-
-            let price = product.price; // Default to base price
-
-            if (product.variants && product.variants.length > 0) {
-                // Find variant by price OR properties (using price for now as it's consistent with cart)
-                const variant = product.variants.find(v => v.price === item.price);
-
-                if (variant) {
-                    price = variant.price; // Use variant price
-                    if (variant.stock < item.quantity) {
-                        throw new Error(`Insufficient stock for ${item.name} (Variant)`);
-                    }
-                    variant.stock -= item.quantity;
-                } else {
-                    // Fallback/Edge Case: Item price in cart doesn't match any variant.
-                    // This implies potential price tampering or stale data.
-                    // For security, we SHOULD fail, but for now let's use the item's price IF it matches base
-                    if (item.price === product.price) {
-                        // Matches base price, okay
-                    }
-                    // Ideally throw error if no match found to prevent price manipulation
-                }
-
-                // Deduct root stock too
-                if (product.stock < item.quantity) {
-                    throw new Error(`Insufficient stock for ${item.name}`);
-                }
-                product.stock -= item.quantity;
-                product.markModified('variants');
-
-            } else {
-                // Simple Product
-                if (product.stock < item.quantity) {
-                    throw new Error(`Insufficient stock for ${item.name}`);
-                }
-                product.stock -= item.quantity;
-            }
-
-            // Add to server-calculated total
-            dbTotal += (item.price * item.quantity);
-
-            await product.save();
-
-            // Low / Out of Stock Alert to Admin WhatsApp (918838887064)
-            if (product.stock <= 10) {
-                whatsappService.sendAdminStockAlert(product.name, product.stock)
-                    .catch(err => console.error('[ERROR] Admin stock alert failed:', err));
-            }
-        }
-
-        // ========================================
-        // 4. SHIPPING CALCULATION (Server Side)
-        // ========================================
-        // SHIPPING REMOVED AS PER REQUIREMENT
-        const SHIPPING_THRESHOLD = 750;
-        const SHIPPING_CHARGE = 50;
-        let shippingCharge = 0;
-
-        // Calculate shipping based on ITEM total (dbTotal)
-        if (dbTotal < SHIPPING_THRESHOLD) {
-            shippingCharge = SHIPPING_CHARGE;
-        }
-
-        // Final authoritative total
-        // We trust our DB prices + our shipping logic
-        const finalTotal = dbTotal + shippingCharge;
-
-        // Validate Client Total (Optional Warning)
-        if (Math.abs(finalTotal - total) > 1.0) {
-            console.warn(`[WARN] Price mismatch! Client: ${total}, Server: ${finalTotal}`);
-        }
-
-        // ========================================
-        // 3. SECURITY: VERIFY PAYMENT SIGNATURE
+        // 1. SECURITY: VERIFY PAYMENT SIGNATURE FIRST
+        // (Must pass before deducting stock or consuming limited-offer slots)
         // ========================================
         let verifiedPaymentStatus = 'Pending';
         let verifiedPaymentInfo = null;
@@ -202,14 +117,38 @@ router.post('/', protect, async (req, res) => {
                 }
             }
         } else if (paymentMethod === 'Cash on Delivery') {
-            // Ensure COD is actually allowed? (User requested NO COD earlier, but let's keep logic robust)
             verifiedPaymentStatus = 'Pending';
         }
+
+        // ========================================
+        // 2. ATOMIC PRICING, LIMITED-OFFER QUOTA & STOCK DEDUCTION
+        // ========================================
+        const { resolvedItems, finalTotal } = await consumeInventoryAndLimitedOffers(items);
+
+        // Low / Out of Stock Alert to Admin WhatsApp (918838887064)
+        for (const entry of resolvedItems) {
+            if (entry.doc && entry.doc.stock - entry.qty <= 10) {
+                whatsappService.sendAdminStockAlert(entry.doc.name, Math.max(0, entry.doc.stock - entry.qty))
+                    .catch(err => console.error('[ERROR] Admin stock alert failed:', err));
+            }
+        }
+
+        // Validate Client Total (Warning)
+        if (total !== undefined && Math.abs(finalTotal - total) > 1.0) {
+            console.warn(`[WARN] Price mismatch! Client: ${total}, Server: ${finalTotal}`);
+        }
+
+        const authoritativeItems = resolvedItems.map(entry => ({
+            ...entry.raw,
+            product: entry.id,
+            price: entry.unitPrice,
+            quantity: entry.qty
+        }));
 
         const order = new Order({
             user: req.user._id,
             orderId,
-            items,
+            items: authoritativeItems,
             total: finalTotal, // Enforce server-side pricing
             paymentMethod,
             deliveryAddress,
@@ -219,8 +158,20 @@ router.post('/', protect, async (req, res) => {
             trackingSteps
         });
 
-        // Save order
-        const createdOrder = await order.save();
+        // Save order (roll back inventory / offer slots if save fails)
+        let createdOrder;
+        try {
+            createdOrder = await order.save();
+        } catch (saveErr) {
+            await rollbackConsumedItems(resolvedItems.map(entry => ({
+                id: entry.id,
+                qty: entry.qty,
+                isCombo: entry.isCombo,
+                variantWeight: entry.variant?.weight || null,
+                consumedOffer: !entry.isCombo && Boolean(entry.doc.limitedOffer?.isActive)
+            })));
+            throw saveErr;
+        }
 
         // ========================================
         // CRITICAL STOCK MANAGEMENT
@@ -272,7 +223,10 @@ router.post('/', protect, async (req, res) => {
 
     } catch (error) {
         console.error('[ERROR] Order Creation:', error);
-        res.status(400).json({ message: error.message });
+        res.status(error.statusCode || 400).json({
+            message: error.message,
+            ...(error.code ? { code: error.code } : {})
+        });
     }
 });
 

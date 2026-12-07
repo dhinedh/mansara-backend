@@ -106,6 +106,40 @@ const productSchema = new mongoose.Schema({
         index: true
     },
     offerText: String,
+    // Silent limited-sales promotional offer (never exposed in public product API projections)
+    limitedOffer: {
+        isActive: {
+            type: Boolean,
+            default: false,
+            index: true
+        },
+        offerPrice: {
+            type: Number,
+            min: 0
+        },
+        maxSales: {
+            type: Number,
+            min: 1
+        },
+        soldCount: {
+            type: Number,
+            default: 0,
+            min: 0
+        },
+        previousPrice: {
+            type: Number,
+            min: 0
+        },
+        previousOfferPrice: {
+            type: Number,
+            min: 0
+        },
+        previousIsOffer: {
+            type: Boolean,
+            default: false
+        },
+        closedAt: Date
+    },
     rating: {
         type: Number,
         default: 0,
