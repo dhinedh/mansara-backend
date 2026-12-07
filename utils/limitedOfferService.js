@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const { Product, Combo } = require('../models/Product');
 const Setting = require('../models/Setting');
 const { clearProductCache } = require('./productCache');
@@ -71,21 +72,16 @@ async function ensureDefaultLimitedOffers() {
 
     if (existing) {
         // Backfill deliveryNote ONLY on products whose limitedOffer is still active
+        // Avoids $exists/$or filter operators that conflict with mongoose sanitizeFilter: true
         let updatedNotes = 0;
         for (const target of DEFAULT_PODI_OFFERS) {
             if (!target.deliveryNote) continue;
-            const res = await Product.updateOne(
-                {
-                    slug: target.slug,
-                    'limitedOffer.isActive': true,
-                    $or: [
-                        { 'limitedOffer.deliveryNote': { $exists: false } },
-                        { 'limitedOffer.deliveryNote': '' }
-                    ]
-                },
-                { $set: { 'limitedOffer.deliveryNote': target.deliveryNote } }
-            );
-            updatedNotes += res.modifiedCount || 0;
+            const prod = await Product.findOne({ slug: target.slug });
+            if (prod && prod.limitedOffer?.isActive && !prod.limitedOffer?.deliveryNote) {
+                prod.limitedOffer.deliveryNote = target.deliveryNote;
+                await prod.save();
+                updatedNotes++;
+            }
         }
         if (updatedNotes > 0) {
             clearProductCache();
@@ -366,7 +362,7 @@ async function consumeInventoryAndLimitedOffers(items) {
 
             const filter = {
                 _id: id,
-                stock: { $gte: qty }
+                stock: mongoose.trusted({ $gte: qty })
             };
             const inc = {
                 stock: -qty
@@ -380,18 +376,14 @@ async function consumeInventoryAndLimitedOffers(items) {
             if (variant && variant.weight) {
                 variantWeight = variant.weight;
                 filter['variants.weight'] = variant.weight;
-                filter['variants.stock'] = { $gte: qty };
+                filter['variants.stock'] = mongoose.trusted({ $gte: qty });
                 inc['variants.$.stock'] = -qty;
             }
 
             if (hasLimitedOffer) {
+                const maxAllowedBefore = Math.max(0, Number(doc.limitedOffer.maxSales || 0) - qty);
                 filter['limitedOffer.isActive'] = true;
-                filter.$expr = {
-                    $lte: [
-                        { $add: ['$limitedOffer.soldCount', qty] },
-                        '$limitedOffer.maxSales'
-                    ]
-                };
+                filter['limitedOffer.soldCount'] = mongoose.trusted({ $lte: maxAllowedBefore });
                 inc['limitedOffer.soldCount'] = qty;
             }
 

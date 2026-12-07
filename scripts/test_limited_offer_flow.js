@@ -11,6 +11,7 @@ const {
 const TEST_DB_URI = 'mongodb://127.0.0.1:27017/mansara_limited_offer_test';
 
 async function runTests() {
+    mongoose.set('sanitizeFilter', true);
     await mongoose.connect(TEST_DB_URI);
     await Product.deleteMany({});
 
