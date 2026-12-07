@@ -1,5 +1,87 @@
 const { Product, Combo } = require('../models/Product');
+const Setting = require('../models/Setting');
 const { clearProductCache } = require('./productCache');
+
+const DEFAULT_PODI_OFFERS = [
+    { slug: 'murungai-vital', offerPrice: 1, maxSales: 5 },
+    { slug: 'kotha-malli-aroma', offerPrice: 1, maxSales: 10 },
+    { slug: 'home-style-paruppu-podi', offerPrice: 1, maxSales: 10 },
+    { slug: 'karuveppillai-special', offerPrice: 1, maxSales: 10 }
+];
+
+/**
+ * Activate a silent sales-capped offer on a product while snapshotting its pre-offer prices.
+ */
+async function activateLimitedOfferForProduct(slug, offerPrice, maxSales) {
+    const product = await Product.findOne({ slug });
+    if (!product) return null;
+
+    const isAlreadyActive = Boolean(product.limitedOffer?.isActive);
+    const previousPrice = isAlreadyActive && product.limitedOffer.previousPrice !== undefined
+        ? product.limitedOffer.previousPrice
+        : product.price;
+    const previousOfferPrice = isAlreadyActive && product.limitedOffer.previousOfferPrice !== undefined
+        ? product.limitedOffer.previousOfferPrice
+        : (product.offerPrice ?? null);
+    const previousIsOffer = isAlreadyActive && product.limitedOffer.previousIsOffer !== undefined
+        ? product.limitedOffer.previousIsOffer
+        : Boolean(product.isOffer);
+
+    product.offerPrice = offerPrice;
+    product.isOffer = true;
+
+    if (Array.isArray(product.variants) && product.variants.length > 0) {
+        product.variants = product.variants.map(v => {
+            const plain = typeof v.toObject === 'function' ? v.toObject() : { ...v };
+            plain.offerPrice = offerPrice;
+            return plain;
+        });
+        product.markModified('variants');
+    }
+
+    product.limitedOffer = {
+        isActive: true,
+        offerPrice,
+        maxSales,
+        soldCount: 0,
+        previousPrice,
+        previousOfferPrice,
+        previousIsOffer,
+        closedAt: undefined
+    };
+
+    await product.save();
+    return product;
+}
+
+/**
+ * One-time idempotent campaign bootstrap on server startup.
+ * Uses an atomic Setting lock so it executes only once and never re-activates after offers close.
+ */
+async function ensureDefaultLimitedOffers() {
+    const CAMPAIGN_KEY = 'podi_1rs_offer_campaign_v1';
+    const existing = await Setting.findOneAndUpdate(
+        { key: CAMPAIGN_KEY },
+        { $setOnInsert: { key: CAMPAIGN_KEY } },
+        { upsert: true, returnDocument: 'before' }
+    );
+
+    if (existing) {
+        return { initialized: false, count: 0 };
+    }
+
+    let count = 0;
+    for (const target of DEFAULT_PODI_OFFERS) {
+        const updated = await activateLimitedOfferForProduct(target.slug, target.offerPrice, target.maxSales);
+        if (updated) {
+            count++;
+            console.log(`[LIMITED OFFER] Activated ₹${target.offerPrice} (cap ${target.maxSales}) on "${updated.name}" (${target.slug})`);
+        }
+    }
+
+    clearProductCache();
+    return { initialized: true, count };
+}
 
 /**
  * Resolve authoritative server-side unit price and matched variant for an order/cart line item.
@@ -334,6 +416,9 @@ async function consumeInventoryAndLimitedOffers(items) {
 }
 
 module.exports = {
+    DEFAULT_PODI_OFFERS,
+    activateLimitedOfferForProduct,
+    ensureDefaultLimitedOffers,
     resolveEffectiveItemPricing,
     closeLimitedOffer,
     validateCartAndPricing,

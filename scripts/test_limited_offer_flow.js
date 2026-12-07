@@ -1,9 +1,11 @@
 const assert = require('assert');
 const mongoose = require('mongoose');
 const { Product } = require('../models/Product');
+const Setting = require('../models/Setting');
 const {
     validateCartAndPricing,
-    consumeInventoryAndLimitedOffers
+    consumeInventoryAndLimitedOffers,
+    ensureDefaultLimitedOffers
 } = require('../utils/limitedOfferService');
 
 const TEST_DB_URI = 'mongodb://127.0.0.1:27017/mansara_limited_offer_test';
@@ -172,6 +174,22 @@ async function runTests() {
     const corianderAfter = await Product.findById(coriander._id).lean();
     assert.strictEqual(corianderAfter.limitedOffer.isActive, false, 'Coriander offer should close after 10 sales');
     assert.strictEqual(corianderAfter.offerPrice, 70, 'Coriander offerPrice should revert to 70');
+
+    // Test 6: ensureDefaultLimitedOffers initializes once and never re-activates after close
+    await Setting.deleteMany({});
+    await Product.updateOne({ _id: moringa._id }, { $set: { price: 75, offerPrice: 70, 'variants.0.offerPrice': 70, 'limitedOffer.isActive': false } });
+    const firstBoot = await ensureDefaultLimitedOffers();
+    assert.strictEqual(firstBoot.initialized, true, 'First boot should initialize campaign');
+    const moringaActivated = await Product.findById(moringa._id).lean();
+    assert.strictEqual(moringaActivated.offerPrice, 1, 'First boot should set Moringa offerPrice to 1');
+    assert.strictEqual(moringaActivated.limitedOffer.maxSales, 5, 'Moringa maxSales should be 5');
+
+    // Simulate closing Moringa offer and rebooting
+    await Product.updateOne({ _id: moringa._id }, { $set: { price: 75, offerPrice: 70, 'limitedOffer.isActive': false } });
+    const secondBoot = await ensureDefaultLimitedOffers();
+    assert.strictEqual(secondBoot.initialized, false, 'Second boot must NOT re-initialize campaign');
+    const moringaAfterSecondBoot = await Product.findById(moringa._id).lean();
+    assert.strictEqual(moringaAfterSecondBoot.offerPrice, 70, 'Second boot must preserve closed/reverted price 70');
 
     await mongoose.connection.dropDatabase();
     await mongoose.disconnect();

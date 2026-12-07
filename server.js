@@ -105,6 +105,14 @@ mongoose.connect(process.env.MONGODB_URI, {
 })
     .then(() => {
         console.log('✅ Connected to MongoDB');
+        const { ensureDefaultLimitedOffers } = require('./utils/limitedOfferService');
+        ensureDefaultLimitedOffers()
+            .then(res => {
+                if (res.initialized) {
+                    console.log(`✅ Limited offer campaign initialized for ${res.count} products`);
+                }
+            })
+            .catch(err => console.error('[LIMITED OFFER] Startup init error:', err.message));
     })
     .catch(err => {
         console.error('❌ MongoDB connection error:', err);
