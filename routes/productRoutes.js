@@ -7,6 +7,18 @@ const { sendBulkWhatsApp } = require('../utils/sendWhatsApp');
 const { protect, admin, checkPermission } = require('../middleware/authMiddleware');
 const { cacheMiddleware, clearProductCache } = require('../utils/productCache');
 
+/**
+ * Attach public delivery notice ONLY while limitedOffer is active, and strip all internal limitedOffer fields.
+ */
+const sanitizePublicProduct = (p) => {
+    if (!p) return p;
+    if (p.limitedOffer?.isActive && p.limitedOffer?.deliveryNote) {
+        p.offerNotice = p.limitedOffer.deliveryNote;
+    }
+    delete p.limitedOffer;
+    return p;
+};
+
 // ========================================
 // ULTRA-FAST PRODUCT ROUTES
 // ========================================
@@ -46,9 +58,9 @@ router.get('/', cacheMiddleware(600000), async (req, res) => {
         if (sort === 'popular') sortOption = { rating: -1, numReviews: -1 };
         if (search) sortOption = { score: { $meta: 'textScore' } };
 
-        const [products, hasLimitedOffer] = await Promise.all([
+        const [rawProducts, hasLimitedOffer] = await Promise.all([
             Product.find(query)
-                .select('name slug price offerPrice originalPrice image images category featured rating numReviews stock isOffer weight description ingredients howToUse storage nutrition compliance highlights sub_category short_description isActive variants isNewArrival')
+                .select('name slug price offerPrice originalPrice image images category featured rating numReviews stock isOffer weight description ingredients howToUse storage nutrition compliance highlights sub_category short_description isActive variants isNewArrival limitedOffer.isActive limitedOffer.deliveryNote')
                 .sort(sortOption)
                 .skip(skip)
                 .limit(limit)
@@ -62,13 +74,15 @@ router.get('/', cacheMiddleware(600000), async (req, res) => {
             res.locals.noBrowserCache = true;
         }
 
+        const products = rawProducts.map(sanitizePublicProduct);
+
         // OPTIMIZATION: Skip expensive countDocuments
         // Infer total for pagination to be consistently fast
         const hasNextPage = products.length === limit;
         const total = hasNextPage ? (page * limit) + 100 : (page - 1) * limit + products.length;
 
         res.json({
-            products,
+            products: products.map(sanitizePublicProduct),
             pagination: {
                 page,
                 limit,
@@ -90,13 +104,13 @@ router.get('/featured/list', cacheMiddleware(600000), async (req, res) => {
     try {
         const limit = Math.min(parseInt(req.query.limit) || 10, 50);
 
-        const products = await Product.find({ isFeatured: true, isActive: true })
-            .select('name slug price offerPrice image images rating numReviews stock')
+        const products = (await Product.find({ isFeatured: true, isActive: true })
+            .select('name slug price offerPrice originalPrice image images rating numReviews stock limitedOffer.isActive limitedOffer.deliveryNote')
             .sort({ createdAt: -1 })
             .limit(limit)
             .lean()
             .maxTimeMS(5000)
-            .exec();
+            .exec()).map(sanitizePublicProduct);
 
         res.json(products);
     } catch (error) {
@@ -135,7 +149,7 @@ router.get('/:id', cacheMiddleware(600000), async (req, res) => {
         if (product.limitedOffer?.isActive) {
             res.locals.noBrowserCache = true;
         }
-        delete product.limitedOffer;
+        sanitizePublicProduct(product);
 
         res.json(product);
     } catch (error) {
@@ -158,7 +172,7 @@ router.get('/category/:category', cacheMiddleware(600000), async (req, res) => {
                 category: req.params.category,
                 isActive: true
             })
-                .select('name slug price offerPrice image images rating numReviews stock weight variants isNewArrival')
+                .select('name slug price offerPrice originalPrice image images rating numReviews stock weight variants isNewArrival limitedOffer.isActive limitedOffer.deliveryNote')
                 .sort({ createdAt: -1 })
                 .skip(skip)
                 .limit(limit)
@@ -174,7 +188,7 @@ router.get('/category/:category', cacheMiddleware(600000), async (req, res) => {
         ]);
 
         res.json({
-            products,
+            products: products.map(sanitizePublicProduct),
             pagination: {
                 page,
                 limit,
@@ -210,7 +224,7 @@ router.get('/search/query', cacheMiddleware(300000), async (req, res) => {
                 },
                 { score: { $meta: 'textScore' } }
             )
-                .select('name slug price offerPrice image images rating numReviews stock variants isNewArrival')
+                .select('name slug price offerPrice originalPrice image images rating numReviews stock variants isNewArrival limitedOffer.isActive limitedOffer.deliveryNote')
                 .sort({ score: { $meta: 'textScore' } })
                 .skip(skip)
                 .limit(parseInt(limit))
@@ -226,7 +240,7 @@ router.get('/search/query', cacheMiddleware(300000), async (req, res) => {
         ]);
 
         res.json({
-            products,
+            products: products.map(sanitizePublicProduct),
             total,
             page: parseInt(page),
             pages: Math.ceil(total / parseInt(limit))

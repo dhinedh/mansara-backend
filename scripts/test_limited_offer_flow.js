@@ -180,14 +180,24 @@ async function runTests() {
     await Product.updateOne({ _id: moringa._id }, { $set: { price: 75, offerPrice: 70, 'variants.0.offerPrice': 70, 'limitedOffer.isActive': false } });
     const firstBoot = await ensureDefaultLimitedOffers();
     assert.strictEqual(firstBoot.initialized, true, 'First boot should initialize campaign');
+    const { PACKET_DELIVERY_NOTE } = require('../utils/limitedOfferService');
     const moringaActivated = await Product.findById(moringa._id).lean();
     assert.strictEqual(moringaActivated.offerPrice, 1, 'First boot should set Moringa offerPrice to 1');
     assert.strictEqual(moringaActivated.limitedOffer.maxSales, 5, 'Moringa maxSales should be 5');
+    assert.strictEqual(moringaActivated.limitedOffer.deliveryNote, PACKET_DELIVERY_NOTE, 'Active offer should carry packet delivery note');
+
+    // Backfill test: active offer missing deliveryNote gets populated on restart without touching closed offers
+    await Product.updateOne({ _id: moringa._id }, { $set: { 'limitedOffer.deliveryNote': '' } });
+    const backfillBoot = await ensureDefaultLimitedOffers();
+    assert.strictEqual(backfillBoot.updatedNotes, 1, 'Should backfill packet deliveryNote on active offer');
+    const moringaBackfilled = await Product.findById(moringa._id).lean();
+    assert.strictEqual(moringaBackfilled.limitedOffer.deliveryNote, PACKET_DELIVERY_NOTE, 'Backfilled note should match PACKET_DELIVERY_NOTE');
 
     // Simulate closing Moringa offer and rebooting
     await Product.updateOne({ _id: moringa._id }, { $set: { price: 75, offerPrice: 70, 'limitedOffer.isActive': false } });
     const secondBoot = await ensureDefaultLimitedOffers();
     assert.strictEqual(secondBoot.initialized, false, 'Second boot must NOT re-initialize campaign');
+    assert.strictEqual(secondBoot.updatedNotes, 0, 'Closed offer must not be backfilled');
     const moringaAfterSecondBoot = await Product.findById(moringa._id).lean();
     assert.strictEqual(moringaAfterSecondBoot.offerPrice, 70, 'Second boot must preserve closed/reverted price 70');
 

@@ -2,17 +2,19 @@ const { Product, Combo } = require('../models/Product');
 const Setting = require('../models/Setting');
 const { clearProductCache } = require('./productCache');
 
+const PACKET_DELIVERY_NOTE = 'Note: This product will be delivered in a packet, not in a bottle.';
+
 const DEFAULT_PODI_OFFERS = [
-    { slug: 'murungai-vital', offerPrice: 1, maxSales: 5 },
-    { slug: 'kotha-malli-aroma', offerPrice: 1, maxSales: 10 },
-    { slug: 'home-style-paruppu-podi', offerPrice: 1, maxSales: 10 },
-    { slug: 'karuveppillai-special', offerPrice: 1, maxSales: 10 }
+    { slug: 'murungai-vital', offerPrice: 1, maxSales: 5, deliveryNote: PACKET_DELIVERY_NOTE },
+    { slug: 'kotha-malli-aroma', offerPrice: 1, maxSales: 10, deliveryNote: PACKET_DELIVERY_NOTE },
+    { slug: 'home-style-paruppu-podi', offerPrice: 1, maxSales: 10, deliveryNote: PACKET_DELIVERY_NOTE },
+    { slug: 'karuveppillai-special', offerPrice: 1, maxSales: 10, deliveryNote: PACKET_DELIVERY_NOTE }
 ];
 
 /**
  * Activate a silent sales-capped offer on a product while snapshotting its pre-offer prices.
  */
-async function activateLimitedOfferForProduct(slug, offerPrice, maxSales) {
+async function activateLimitedOfferForProduct(slug, offerPrice, maxSales, deliveryNote = '') {
     const product = await Product.findOne({ slug });
     if (!product) return null;
 
@@ -47,6 +49,7 @@ async function activateLimitedOfferForProduct(slug, offerPrice, maxSales) {
         previousPrice,
         previousOfferPrice,
         previousIsOffer,
+        deliveryNote,
         closedAt: undefined
     };
 
@@ -67,12 +70,38 @@ async function ensureDefaultLimitedOffers() {
     );
 
     if (existing) {
-        return { initialized: false, count: 0 };
+        // Backfill deliveryNote ONLY on products whose limitedOffer is still active
+        let updatedNotes = 0;
+        for (const target of DEFAULT_PODI_OFFERS) {
+            if (!target.deliveryNote) continue;
+            const res = await Product.updateOne(
+                {
+                    slug: target.slug,
+                    'limitedOffer.isActive': true,
+                    $or: [
+                        { 'limitedOffer.deliveryNote': { $exists: false } },
+                        { 'limitedOffer.deliveryNote': '' }
+                    ]
+                },
+                { $set: { 'limitedOffer.deliveryNote': target.deliveryNote } }
+            );
+            updatedNotes += res.modifiedCount || 0;
+        }
+        if (updatedNotes > 0) {
+            clearProductCache();
+            console.log(`[LIMITED OFFER] Backfilled packet delivery note on ${updatedNotes} active offer product(s)`);
+        }
+        return { initialized: false, count: 0, updatedNotes };
     }
 
     let count = 0;
     for (const target of DEFAULT_PODI_OFFERS) {
-        const updated = await activateLimitedOfferForProduct(target.slug, target.offerPrice, target.maxSales);
+        const updated = await activateLimitedOfferForProduct(
+            target.slug,
+            target.offerPrice,
+            target.maxSales,
+            target.deliveryNote || ''
+        );
         if (updated) {
             count++;
             console.log(`[LIMITED OFFER] Activated ₹${target.offerPrice} (cap ${target.maxSales}) on "${updated.name}" (${target.slug})`);
@@ -416,6 +445,7 @@ async function consumeInventoryAndLimitedOffers(items) {
 }
 
 module.exports = {
+    PACKET_DELIVERY_NOTE,
     DEFAULT_PODI_OFFERS,
     activateLimitedOfferForProduct,
     ensureDefaultLimitedOffers,
