@@ -209,7 +209,10 @@ class WhatsAppService {
 
         // 1. Send approved Meta Utility Template directly first (bypasses Meta's 24-hour session window)
         try {
-            const summary = `Total Amount: ₹${order.total} (${order.paymentMethod || 'Online'}). Delivery to ${fullAddr}`.slice(0, 200);
+            const itemsSummary = itemsList.map(i => `${i.quantity}x ${i.name}${i.weight ? ` (${i.weight})` : ''}`).join(', ');
+            const paymentInfo = `${order.paymentMethod || 'Online'} - ${order.paymentStatus || 'Pending'}`;
+            const trackingLink = `https://www.mansarafoods.com/order-tracking/${order.orderId}`;
+            const summary = `Items: ${itemsSummary || 'N/A'} | Total: ₹${order.total} (${paymentInfo}) | Delivery to: ${fullAddr} | Track: ${trackingLink}`.slice(0, 900);
             return await this.sendUtilityTemplate(phone, 'order_status_utility', 'en_US', [
                 (custName || 'Valued Customer').trim(),
                 order.orderId || 'ORD-2026',
@@ -455,13 +458,14 @@ class WhatsAppService {
 
         // Send via direct Meta Cloud Utility Template to all Admin & Sales numbers
         const itemsText = itemsList.map(i => `${i.quantity}x ${i.name} (₹${i.price * i.quantity})`).join(', ');
-        const eventDetails = `Order ID: ${order.orderId} | Total: ₹${order.total} (${order.paymentMethod || 'COD'}) | Items: ${itemsText} | Quick Action: Reply 'Ship ${order.orderId} iCarry <AWB>' to ship.`;
+        const paymentInfo = `${order.paymentMethod || 'COD'} - ${order.paymentStatus || 'Pending'}`;
+        const eventDetails = `Order ID: ${order.orderId} | Total: ₹${order.total} (${paymentInfo}) | Items: ${itemsText} | Address: ${fullAddr} | Manage & ship via Shiprocket in CRM.`.slice(0, 900);
 
         for (const phone of adminPhones) {
             try {
                 await this.sendUtilityTemplate(phone, 'admin_operations_alert_v1', 'en_US', [
                     'NEW WEBSITE ORDER',
-                    `${custName} (${custPhone})`,
+                    `${custName.trim()} (${custPhone})`,
                     'HIGH',
                     eventDetails
                 ]);
