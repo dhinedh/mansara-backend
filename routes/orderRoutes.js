@@ -180,9 +180,8 @@ router.post('/', protect, async (req, res) => {
         // This prevents 'restore stock' logic from triggering when frontend calls clearCart().
         // OPTIMIZATION: Use findByIdAndUpdate because req.user is lean() (no save() method)
         await User.findByIdAndUpdate(req.user._id, { 
-            $set: { cart: [] },
-            $inc: { totalOrders: 1, totalSpent: finalTotal },
-            $set: { lastOrderDate: new Date() }
+            $set: { cart: [], lastOrderDate: new Date() },
+            $inc: { totalOrders: 1, totalSpent: finalTotal }
         });
 
         // ========================================
