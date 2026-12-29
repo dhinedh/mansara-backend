@@ -200,6 +200,20 @@ class WhatsAppService {
 
         console.log(`[WHATSAPP SERVICE] Sending Order Confirmation (#${order.orderId}) to ${phone}...`);
 
+        // 1. Send approved Meta Utility Template directly first (bypasses Meta's 24-hour session window)
+        try {
+            const summary = `Total Amount: ₹${order.total} (${order.paymentMethod || 'Online'}). Delivery to ${fullAddr}`.slice(0, 200);
+            return await this.sendUtilityTemplate(phone, 'order_status_utility', 'en_US', [
+                (custName || 'Valued Customer').trim(),
+                order.orderId || 'ORD-2026',
+                'Confirmed & Processing',
+                summary
+            ]);
+        } catch (metaErr) {
+            console.warn('[WHATSAPP SERVICE] Direct order_status_utility failed, trying Bot API fallback...', metaErr.message);
+        }
+
+        // 2. Fallback to WhatsApp Bot API
         try {
             await axios.post(`${botUrl}/api/notify-customer-order`, {
                 phone,
@@ -215,18 +229,8 @@ class WhatsAppService {
             console.log(`[WHATSAPP SERVICE] ✓ Customer order confirmation sent via Bot API`);
             return { success: true };
         } catch (err) {
-            console.warn('[WHATSAPP SERVICE] Bot API error on order confirmation. Falling back to direct Meta Utility Template...', err.message);
-            try {
-                return await this.sendUtilityTemplate(phone, 'order_status_utility', 'en_US', [
-                    custName || 'Valued Customer',
-                    order.orderId || 'ORD-2026',
-                    'Confirmed & Processing',
-                    `Total Amount: ₹${order.total} (${order.paymentMethod || 'Online'}). Delivery to ${fullAddr.slice(0, 50)}`
-                ]);
-            } catch (tErr) {
-                console.warn('[WHATSAPP SERVICE] order_status_utility failed, sending sales_lead_alert...', tErr.message);
-                return await this.sendMetaCloudMessage(phone, `Order Confirmed: ${order.orderId}, Total ₹${order.total}`);
-            }
+            console.warn('[WHATSAPP SERVICE] Bot API fallback failed, sending sales_team_alert fallback...', err.message);
+            return await this.sendMetaCloudMessage(phone, `Order Confirmed: ${order.orderId}, Total ₹${order.total}`);
         }
     }
 
