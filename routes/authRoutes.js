@@ -1,4 +1,5 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const router = express.Router();
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
@@ -391,7 +392,7 @@ router.post('/verify-email', async (req, res) => {
         const tempUser = await TempUser.findOne({
             email,
             otp,
-            otpExpire: { $gt: Date.now() }
+            otpExpire: mongoose.trusted({ $gt: Date.now() })
         })
             .select('name email password phone whatsapp')
             .lean()
@@ -712,7 +713,7 @@ const handleResetPassword = async (req, res) => {
             user = await User.findOne({
                 email: cleanId.toLowerCase(),
                 resetPasswordToken,
-                resetPasswordExpire: { $gt: Date.now() },
+                resetPasswordExpire: mongoose.trusted({ $gt: Date.now() }),
             }).select('+password');
         } else if (cleanId) {
             const cleanPhone = cleanId.replace(/\D/g, '');
@@ -724,7 +725,7 @@ const handleResetPassword = async (req, res) => {
                     { phone: cleanPhone }
                 ],
                 resetPasswordToken,
-                resetPasswordExpire: { $gt: Date.now() },
+                resetPasswordExpire: mongoose.trusted({ $gt: Date.now() }),
             }).select('+password');
         }
 
@@ -732,7 +733,7 @@ const handleResetPassword = async (req, res) => {
         if (!user) {
             user = await User.findOne({
                 resetPasswordToken,
-                resetPasswordExpire: { $gt: Date.now() },
+                resetPasswordExpire: mongoose.trusted({ $gt: Date.now() }),
             }).select('+password');
         }
 
