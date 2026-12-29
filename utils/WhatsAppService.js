@@ -49,7 +49,14 @@ class WhatsAppService {
         if (bodyParameters && bodyParameters.length > 0) {
             formattedComponents.push({
                 type: 'body',
-                parameters: bodyParameters.map(p => typeof p === 'object' ? p : { type: 'text', text: String(p) })
+                parameters: bodyParameters.map(p => {
+                    if (typeof p === 'object' && p !== null) return p;
+                    const cleanText = String(p ?? '')
+                        .replace(/[\r\n\t]+/g, ' ')
+                        .replace(/\s{2,}/g, ' ')
+                        .trim();
+                    return { type: 'text', text: cleanText || '-' };
+                })
             });
         }
 
